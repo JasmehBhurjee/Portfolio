@@ -592,17 +592,52 @@
   .project h3 { font-size: 1.5rem; margin-bottom: 4px; }
   .project .project-sub { font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 0.74rem; color: var(--ink-muted); }
   .project p.desc { max-width: 64ch; margin: 14px 0 20px; }
-  .gallery { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 18px; }
-  .gallery.g2 { grid-template-columns: repeat(2, 1fr); }
+  /* ---------- PROJECT PHOTO GALLERY (drag / wheel scroller with momentum) ---------- */
+  .pg-wrap { position: relative; margin-bottom: 18px; }
+  .gallery {
+    display: flex; gap: 10px; margin-bottom: 0;
+    overflow-x: auto; overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 4px; cursor: grab;
+    scrollbar-width: none;
+  }
+  .gallery::-webkit-scrollbar { display: none; }
+  .gallery.dragging { cursor: grabbing; user-select: none; }
   .gallery img {
-    width: 100%; height: 100%; aspect-ratio: 4/3; object-fit: cover;
+    flex: 0 0 auto; height: 260px; width: auto; aspect-ratio: 4/3; object-fit: cover;
     border: 1px solid var(--line); border-radius: 3px; display: block;
     background: var(--paper-sunken);
+    -webkit-user-drag: none; user-select: none;
   }
   .gallery .tall { aspect-ratio: 3/4; }
-  .gallery .wide { aspect-ratio: 2/1; object-fit: contain; height: auto; align-self: start; }
+  .gallery .wide { aspect-ratio: 2/1; object-fit: contain; height: 220px; }
+  .pg-arrow {
+    position: absolute; top: 50%; transform: translateY(-50%); z-index: 3;
+    width: 36px; height: 36px; border-radius: 50%;
+    border: 1px solid var(--line); background: var(--paper-raised);
+    color: var(--ink); font-size: 1rem; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 2px 8px rgba(20,18,14,0.16);
+    transition: opacity 0.2s ease, background 0.2s ease;
+  }
+  .pg-arrow.prev { left: 6px; }
+  .pg-arrow.next { right: 6px; }
+  .pg-arrow:hover:not(:disabled) { background: var(--copper); color: var(--paper-raised); border-color: var(--copper); }
+  .pg-arrow:disabled { opacity: 0.28; cursor: default; }
+  .pg-wrap.no-scroll .pg-arrow { display: none; }
+  .pg-wrap::before, .pg-wrap::after {
+    content: ""; position: absolute; top: 0; bottom: 4px; width: 36px; z-index: 2;
+    pointer-events: none; opacity: 0; transition: opacity 0.2s ease;
+  }
+  .pg-wrap::before { left: 0; background: linear-gradient(90deg, var(--paper) 0%, transparent 100%); }
+  .pg-wrap::after { right: 0; background: linear-gradient(270deg, var(--paper) 0%, transparent 100%); }
+  .pg-wrap.can-scroll-prev::before { opacity: 1; }
+  .pg-wrap.can-scroll-next::after { opacity: 1; }
+  .pg-wrap.no-scroll::before, .pg-wrap.no-scroll::after { display: none; }
   @media (max-width: 640px) {
-    .gallery { grid-template-columns: repeat(2, 1fr); }
+    .gallery img { height: 200px; }
+    .gallery img.wide { height: 170px; }
+    .pg-arrow { width: 30px; height: 30px; font-size: 0.9rem; }
   }
   .note {
     font-size: 0.78rem; color: var(--ink-muted); font-style: italic; margin-top: -6px; margin-bottom: 18px;
@@ -3154,6 +3189,166 @@
     fcClose.addEventListener('click', closeFc);
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape' && fcPanel.classList.contains('open')) closeFc();
+    });
+  })();
+
+  /* ---- Project photo galleries: drag-to-scroll with momentum, wheel scroll, arrow nav ---- */
+  (function () {
+    document.querySelectorAll('.project .gallery').forEach(function (gallery) {
+      var wrap = document.createElement('div');
+      wrap.className = 'pg-wrap';
+      gallery.parentNode.insertBefore(wrap, gallery);
+      wrap.appendChild(gallery);
+
+      var prevBtn = document.createElement('button');
+      prevBtn.className = 'pg-arrow prev'; prevBtn.type = 'button';
+      prevBtn.setAttribute('aria-label', 'Scroll photos left');
+      prevBtn.innerHTML = '&larr;';
+      var nextBtn = document.createElement('button');
+      nextBtn.className = 'pg-arrow next'; nextBtn.type = 'button';
+      nextBtn.setAttribute('aria-label', 'Scroll photos right');
+      nextBtn.innerHTML = '&rarr;';
+      wrap.appendChild(prevBtn); wrap.appendChild(nextBtn);
+
+      Array.prototype.forEach.call(gallery.querySelectorAll('img'), function (img) {
+        img.draggable = false;
+      });
+
+      function maxScroll() { return Math.max(0, gallery.scrollWidth - gallery.clientWidth); }
+
+      function updateArrows() {
+        var max = maxScroll();
+        if (max <= 1) {
+          wrap.classList.add('no-scroll');
+          prevBtn.disabled = true; nextBtn.disabled = true;
+          wrap.classList.remove('can-scroll-prev', 'can-scroll-next');
+          return;
+        }
+        wrap.classList.remove('no-scroll');
+        var sl = gallery.scrollLeft;
+        prevBtn.disabled = sl <= 1;
+        nextBtn.disabled = sl >= max - 1;
+        wrap.classList.toggle('can-scroll-prev', sl > 1);
+        wrap.classList.toggle('can-scroll-next', sl < max - 1);
+      }
+
+      var scrollRaf = null;
+      gallery.addEventListener('scroll', function () {
+        if (scrollRaf) return;
+        scrollRaf = requestAnimationFrame(function () { scrollRaf = null; updateArrows(); });
+      });
+      window.addEventListener('resize', updateArrows);
+
+      var momentumId = null;
+      function cancelMomentum() {
+        if (momentumId) { cancelAnimationFrame(momentumId); momentumId = null; }
+      }
+
+      function snapToNearest() {
+        var target = gallery.scrollLeft;
+        var max = maxScroll();
+        var best = 0, bestDist = Math.abs(0 - target);
+        var endDist = Math.abs(max - target);
+        if (endDist < bestDist) { bestDist = endDist; best = max; }
+        Array.prototype.forEach.call(gallery.querySelectorAll('img'), function (img) {
+          var d = Math.abs(img.offsetLeft - target);
+          if (d < bestDist) { bestDist = d; best = img.offsetLeft; }
+        });
+        best = Math.max(0, Math.min(max, best));
+        gallery.scrollTo({ left: best, behavior: 'smooth' });
+      }
+
+      prevBtn.addEventListener('click', function () {
+        cancelMomentum();
+        gallery.scrollBy({ left: -gallery.clientWidth * 0.82, behavior: 'smooth' });
+      });
+      nextBtn.addEventListener('click', function () {
+        cancelMomentum();
+        gallery.scrollBy({ left: gallery.clientWidth * 0.82, behavior: 'smooth' });
+      });
+
+      /* drag-to-scroll with momentum (mouse only; touch already gets native momentum + snap) */
+      var isDown = false, startX = 0, startScroll = 0, velocity = 0;
+      var history = []; // rolling {x, t} samples, used to compute release velocity over a short window
+
+      function pushSample(x, t) {
+        history.push({ x: x, t: t });
+        while (history.length && t - history[0].t > 80) history.shift();
+      }
+
+      function releaseVelocity() {
+        if (history.length < 2) return 0;
+        var first = history[0], lastSample = history[history.length - 1];
+        var dt = lastSample.t - first.t;
+        if (dt <= 0) return 0;
+        return Math.max(-2.2, Math.min(2.2, (first.x - lastSample.x) / dt));
+      }
+
+      function runMomentum() {
+        var last = performance.now();
+        function step(ts) {
+          var dt = Math.min(48, ts - last); last = ts;
+          var max = maxScroll();
+          var next = gallery.scrollLeft + velocity * dt;
+          if (next <= 0 || next >= max) {
+            gallery.scrollLeft = Math.max(0, Math.min(max, next));
+            momentumId = null;
+            snapToNearest();
+            return;
+          }
+          gallery.scrollLeft = next;
+          velocity *= Math.pow(0.93, dt / 16);
+          if (Math.abs(velocity) < 0.02) {
+            momentumId = null;
+            snapToNearest();
+            return;
+          }
+          momentumId = requestAnimationFrame(step);
+        }
+        momentumId = requestAnimationFrame(step);
+      }
+
+      gallery.addEventListener('pointerdown', function (e) {
+        if (e.pointerType !== 'mouse') return;
+        cancelMomentum();
+        isDown = true;
+        startX = e.clientX; startScroll = gallery.scrollLeft;
+        velocity = 0;
+        history = [];
+        pushSample(e.clientX, performance.now());
+        gallery.classList.add('dragging');
+      });
+      gallery.addEventListener('pointermove', function (e) {
+        if (!isDown) return;
+        var dx = e.clientX - startX;
+        gallery.scrollLeft = startScroll - dx;
+        pushSample(e.clientX, performance.now());
+        e.preventDefault();
+      });
+      function endDrag() {
+        if (!isDown) return;
+        isDown = false;
+        gallery.classList.remove('dragging');
+        velocity = releaseVelocity();
+        if (Math.abs(velocity) > 0.04) runMomentum(); else snapToNearest();
+      }
+      gallery.addEventListener('pointerup', endDrag);
+      gallery.addEventListener('pointerleave', function () { if (isDown) endDrag(); });
+      gallery.addEventListener('pointercancel', endDrag);
+
+      /* mouse wheel drives the horizontal scroll; falls back to page scroll at either end */
+      gallery.addEventListener('wheel', function (e) {
+        if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+        var max = maxScroll();
+        var atStart = gallery.scrollLeft <= 0;
+        var atEnd = gallery.scrollLeft >= max - 1;
+        if ((e.deltaY < 0 && atStart) || (e.deltaY > 0 && atEnd)) return;
+        e.preventDefault();
+        cancelMomentum();
+        gallery.scrollLeft += e.deltaY;
+      }, { passive: false });
+
+      updateArrows();
     });
   })();
 </script>
